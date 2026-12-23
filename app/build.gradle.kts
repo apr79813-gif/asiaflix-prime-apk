@@ -12,10 +12,10 @@ android {
         // Android 6.0 (API 23) to Android 15+ — 32-bit & 64-bit universal compatibility
         minSdk = 23
         targetSdk = 34
-        versionCode = 2700
-        versionName = "2.7.1223.1954"
+        versionCode = 2702
+        versionName = "2.7.1223.2235"
         buildConfigField("String", "SITE_URL", "\"https://asiaflixprime.pages.dev\"")
-        buildConfigField("String", "APK_BASE_VERSION", "\"v2.7.1223.1954\"")
+        buildConfigField("String", "APK_BASE_VERSION", "\"v2.7.1223.2235\"")
     }
 
     signingConfigs {

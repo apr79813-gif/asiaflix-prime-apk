@@ -18,38 +18,23 @@
         android:background="#000000"
         android:visibility="gone" />
 
-    <!-- Branded Splash Overlay -->
-    <LinearLayout
+    <!-- Seamless Splash Overlay (matches web AppLaunchSplash exact bg #040409 & 144dp logo size) -->
+    <FrameLayout
         android:id="@+id/splashOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="@color/bg_dark"
-        android:gravity="center"
-        android:orientation="vertical"
-        android:padding="24dp">
+        android:background="@color/bg_dark">
 
         <ImageView
-            android:layout_width="108dp"
-            android:layout_height="108dp"
+            android:id="@+id/splashLogoView"
+            android:layout_width="144dp"
+            android:layout_height="144dp"
+            android:layout_gravity="center"
+            android:adjustViewBounds="true"
             android:contentDescription="@string/app_name"
+            android:scaleType="fitCenter"
             android:src="@drawable/splash_logo" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:text="ASIAFLIX PRIME"
-            android:textColor="@color/text_white"
-            android:textSize="20sp"
-            android:textStyle="bold"
-            android:letterSpacing="0.08" />
-
-        <ProgressBar
-            android:layout_width="28dp"
-            android:layout_height="28dp"
-            android:layout_marginTop="20dp"
-            android:indeterminateTint="@color/brand_red" />
-    </LinearLayout>
+    </FrameLayout>
 
     <!-- Fallback Offline Screen -->
     <LinearLayout
@@ -63,9 +48,10 @@
         android:visibility="gone">
 
         <ImageView
-            android:layout_width="84dp"
-            android:layout_height="84dp"
+            android:layout_width="112dp"
+            android:layout_height="112dp"
             android:contentDescription="@string/app_name"
+            android:scaleType="fitCenter"
             android:src="@drawable/splash_logo" />
 
         <TextView

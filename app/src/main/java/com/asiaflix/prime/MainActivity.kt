@@ -1,7 +1,10 @@
 package com.asiaflix.prime
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -11,6 +14,10 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import java.security.MessageDigest
 import android.view.View
 import android.view.WindowManager
 import android.webkit.CookieManager
@@ -26,27 +33,95 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AppCompatActivity
+import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import java.lang.reflect.Proxy
+import java.util.concurrent.Executor
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private lateinit var fullscreenContainer: FrameLayout
-    private lateinit var splashOverlay: LinearLayout
+    private lateinit var splashOverlay: FrameLayout
     private lateinit var offlineOverlay: LinearLayout
+    private lateinit var quotaPrefs: SharedPreferences
 
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var lastBackPressedAt: Long = 0L
     private var initialLoadDone = false
+    private var splashDismissed = false
+    private var cachedHardwareDeviceId: String = ""
+
+    // --- Smart Capture Quota State (10 screenshots max + 10 min recording max) ---
+    private var isVideoPlaying = false
+    private var isScreenRecordingNow = false
+    private var isBugReportWindowActive = false
+    private val quotaHandler = Handler(Looper.getMainLooper())
+    private var screenCaptureCallbackApi34: Any? = null
+    private var screenRecordingConsumerApi35: Any? = null
+
+    private val recordingTickRunnable = object : Runnable {
+        override fun run() {
+            val shouldTick =
+                (isScreenRecordingNow || isBugReportWindowActive) && !isFinishing
+            if (!shouldTick) return
+
+            val used = getRecordingSecondsUsed()
+            if (used >= MAX_RECORDING_SECONDS) {
+                isBugReportWindowActive = false
+                applySecurityPolicy()
+                Toast.makeText(
+                    this@MainActivity,
+                    "10-min screen recording limit poori ho gayi hai",
+                    Toast.LENGTH_LONG
+                ).show()
+                notifyWebQuotaChanged()
+                return
+            }
+
+            val next = used + 1
+            quotaPrefs.edit().putInt(KEY_RECORDING_SEC, next).apply()
+
+            if (next == MAX_RECORDING_SECONDS - 60) {
+                Toast.makeText(
+                    this@MainActivity,
+                    "Screen recording ka sirf 1 minute bacha hai",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+
+            if (next >= MAX_RECORDING_SECONDS) {
+                isBugReportWindowActive = false
+                applySecurityPolicy()
+                Toast.makeText(
+                    this@MainActivity,
+                    "10-min screen recording limit poori ho gayi — ab screen protected hai",
+                    Toast.LENGTH_LONG
+                ).show()
+                notifyWebQuotaChanged()
+                return
+            }
+
+            notifyWebQuotaChanged()
+            quotaHandler.postDelayed(this, 1000L)
+        }
+    }
 
     companion object {
         const val PKG_TERABOX = "com.dubox.drive"
         const val PKG_FILENEXT = "in.filenext.app"
+
+        const val PREFS_QUOTA = "asiaflix_capture_quota"
+        const val KEY_SCREENSHOTS = "screenshots_used"
+        const val KEY_RECORDING_SEC = "recording_seconds_used"
+        const val MAX_SCREENSHOTS = 10
+        const val MAX_RECORDING_SECONDS = 600 // 10 minutes
     }
 
     private val teraBoxHosts = listOf(
@@ -73,20 +148,20 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // 1. Hardware Anti-Screen-Recording & Anti-Screenshot Lock (FLAG_SECURE)
-        window.setFlags(
-            WindowManager.LayoutParams.FLAG_SECURE,
-            WindowManager.LayoutParams.FLAG_SECURE
-        )
+        supportActionBar?.hide()
+        quotaPrefs = getSharedPreferences(PREFS_QUOTA, Context.MODE_PRIVATE)
+        cachedHardwareDeviceId = computeHardwareDeviceId()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        supportActionBar?.hide()
         setContentView(R.layout.activity_main)
 
         webView = findViewById(R.id.mainWebView)
         fullscreenContainer = findViewById(R.id.fullscreenContainer)
         splashOverlay = findViewById(R.id.splashOverlay)
         offlineOverlay = findViewById(R.id.offlineOverlay)
+
+        // Apply initial FLAG_SECURE state based on quota & Android version
+        applySecurityPolicy()
 
         // Disable USB WebView DevTools inspection in production builds
         WebView.setWebContentsDebuggingEnabled(false)
@@ -102,7 +177,9 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnRetryOffline).setOnClickListener {
             if (isNetworkAvailable()) {
                 offlineOverlay.visibility = View.GONE
+                splashOverlay.alpha = 1f
                 splashOverlay.visibility = View.VISIBLE
+                splashDismissed = false
                 webView.settings.cacheMode = WebSettings.LOAD_DEFAULT
                 loadHomeOrDeepLink(intent)
             } else {
@@ -131,6 +208,256 @@ class MainActivity : AppCompatActivity() {
         })
 
         handleIntent(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        registerCaptureCallbacks()
+        if (isBugReportWindowActive || isScreenRecordingNow) {
+            startRecordingTickIfNeeded()
+        }
+    }
+
+    override fun onStop() {
+        unregisterCaptureCallbacks()
+        quotaHandler.removeCallbacks(recordingTickRunnable)
+        super.onStop()
+    }
+
+    /**
+     * Generates a stable SHA-256 hardware device ID from Settings.Secure.ANDROID_ID.
+     * Requires ZERO extra permissions and survives Clear App Data, account switches, and APK reinstalls.
+     */
+    @SuppressLint("HardwareIds")
+    private fun computeHardwareDeviceId(): String {
+        val raw = try {
+            Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)?.trim().orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
+        val seed = if (raw.length >= 8 && raw != "9774d56d682e549c") {
+            "afp_android_v1:$raw"
+        } else {
+            val saved = quotaPrefs.getString("fallback_hw_id", null)
+            if (!saved.isNullOrBlank()) return saved
+            val fallback = "afp_hw_" + java.util.UUID.randomUUID().toString().replace("-", "").take(24)
+            quotaPrefs.edit().putString("fallback_hw_id", fallback).apply()
+            return fallback
+        }
+        return try {
+            val digest = MessageDigest.getInstance("SHA-256").digest(seed.toByteArray(Charsets.UTF_8))
+            val hex = digest.joinToString("") { "%02x".format(it) }.take(24)
+            "afp_hw_$hex"
+        } catch (_: Throwable) {
+            "afp_hw_${raw.take(24)}"
+        }
+    }
+
+    private fun getScreenshotsUsed(): Int =
+        quotaPrefs.getInt(KEY_SCREENSHOTS, 0).coerceIn(0, MAX_SCREENSHOTS)
+
+    private fun getRecordingSecondsUsed(): Int =
+        quotaPrefs.getInt(KEY_RECORDING_SEC, 0).coerceIn(0, MAX_RECORDING_SECONDS)
+
+    /**
+     * Decides whether FLAG_SECURE (black screen on screenshot/recording) should be ON or OFF:
+     * - Once 10 screenshots OR 10 min (600s) recording quota is exhausted -> FLAG_SECURE ON.
+     * - Android 15+ (API 35+): OS reports both screenshots & recording, so quota works automatically everywhere.
+     * - Android 6-14 (API 23-34): Non-player UI screens stay open for bug screenshots until quota hits 10;
+     *   video playback keeps FLAG_SECURE ON unless user opens a temporary 10-min Bug Report Recording window.
+     */
+    private fun applySecurityPolicy() {
+        val shotsUsed = getScreenshotsUsed()
+        val recUsed = getRecordingSecondsUsed()
+        val quotaExhausted = shotsUsed >= MAX_SCREENSHOTS || recUsed >= MAX_RECORDING_SECONDS
+
+        val shouldBlockCapture = when {
+            quotaExhausted -> true
+            isBugReportWindowActive -> false
+            Build.VERSION.SDK_INT >= 35 -> false
+            isVideoPlaying -> true
+            else -> false
+        }
+
+        if (shouldBlockCapture) {
+            window.setFlags(
+                WindowManager.LayoutParams.FLAG_SECURE,
+                WindowManager.LayoutParams.FLAG_SECURE
+            )
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    private fun handleScreenshotCaptured() {
+        val current = getScreenshotsUsed()
+        if (current >= MAX_SCREENSHOTS) {
+            applySecurityPolicy()
+            return
+        }
+        val next = current + 1
+        quotaPrefs.edit().putInt(KEY_SCREENSHOTS, next).apply()
+        val left = (MAX_SCREENSHOTS - next).coerceAtLeast(0)
+        if (left > 0) {
+            Toast.makeText(
+                this,
+                "Screenshot saved ($next/$MAX_SCREENSHOTS) — $left baar aur le sakte hain",
+                Toast.LENGTH_SHORT
+            ).show()
+        } else {
+            applySecurityPolicy()
+            Toast.makeText(
+                this,
+                "Screenshot limit ($MAX_SCREENSHOTS/$MAX_SCREENSHOTS) poori ho gayi — ab screen protected hai",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+        notifyWebQuotaChanged()
+    }
+
+    private fun handleScreenRecordingStateChanged(active: Boolean) {
+        isScreenRecordingNow = active
+        if (active) {
+            if (getRecordingSecondsUsed() >= MAX_RECORDING_SECONDS) {
+                applySecurityPolicy()
+                Toast.makeText(
+                    this,
+                    "10-min screen recording limit poori ho chuki hai",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                val minsLeft = ((MAX_RECORDING_SECONDS - getRecordingSecondsUsed()) + 59) / 60
+                Toast.makeText(
+                    this,
+                    "Screen recording active — ~$minsLeft min remaining (issue report ke liye)",
+                    Toast.LENGTH_SHORT
+                ).show()
+                startRecordingTickIfNeeded()
+            }
+        } else {
+            if (!isBugReportWindowActive) {
+                quotaHandler.removeCallbacks(recordingTickRunnable)
+            }
+        }
+        notifyWebQuotaChanged()
+    }
+
+    private fun startRecordingTickIfNeeded() {
+        quotaHandler.removeCallbacks(recordingTickRunnable)
+        if (getRecordingSecondsUsed() < MAX_RECORDING_SECONDS) {
+            quotaHandler.postDelayed(recordingTickRunnable, 1000L)
+        } else {
+            applySecurityPolicy()
+        }
+    }
+
+    private fun notifyWebQuotaChanged() {
+        if (!initialLoadDone) return
+        val json = buildQuotaJson()
+        webView.evaluateJavascript(
+            "window.__ASIAFLIX_CAPTURE_QUOTA__ = $json; window.dispatchEvent(new CustomEvent('asiaflix:capture-quota', { detail: $json }));",
+            null
+        )
+    }
+
+    private fun buildQuotaJson(): String {
+        val shotsUsed = getScreenshotsUsed()
+        val recUsed = getRecordingSecondsUsed()
+        val shotsLeft = (MAX_SCREENSHOTS - shotsUsed).coerceAtLeast(0)
+        val recLeft = (MAX_RECORDING_SECONDS - recUsed).coerceAtLeast(0)
+        return "{\"deviceId\":\"$cachedHardwareDeviceId\",\"screenshotsUsed\":$shotsUsed,\"screenshotsLimit\":$MAX_SCREENSHOTS,\"screenshotsRemaining\":$shotsLeft,\"recordingSecondsUsed\":$recUsed,\"recordingSecondsLimit\":$MAX_RECORDING_SECONDS,\"recordingSecondsRemaining\":$recLeft,\"bugReportModeActive\":$isBugReportWindowActive}"
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private inner class CaptureCallbackApi34 : Activity.ScreenCaptureCallback {
+        override fun onScreenCaptured() {
+            handleScreenshotCaptured()
+        }
+    }
+
+    private fun registerCaptureCallbacks() {
+        // Android 14+ (API 34+): OS screenshot detection callback
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && screenCaptureCallbackApi34 == null) {
+            try {
+                val cb = CaptureCallbackApi34()
+                registerScreenCaptureCallback(mainExecutor, cb)
+                screenCaptureCallbackApi34 = cb
+            } catch (_: Throwable) {}
+        }
+
+        // Android 15+ (API 35+): OS screen recording detection callback via safe reflection
+        if (Build.VERSION.SDK_INT >= 35 && screenRecordingConsumerApi35 == null) {
+            try {
+                val consumerCls = Class.forName("java.util.function.Consumer")
+                val proxy = Proxy.newProxyInstance(
+                    consumerCls.classLoader,
+                    arrayOf(consumerCls)
+                ) { proxyObj, method, args ->
+                    when (method.name) {
+                        "accept" -> {
+                            val state = (args?.getOrNull(0) as? Number)?.toInt() ?: 0
+                            runOnUiThread { handleScreenRecordingStateChanged(state == 1) }
+                            null
+                        }
+                        "hashCode" -> System.identityHashCode(proxyObj)
+                        "equals" -> proxyObj === args?.getOrNull(0)
+                        "toString" -> "AsiaFlixScreenRecordingConsumer"
+                        else -> null
+                    }
+                }
+                val addMethod = windowManager.javaClass.getMethod(
+                    "addScreenRecordingCallback",
+                    Executor::class.java,
+                    consumerCls
+                )
+                screenRecordingConsumerApi35 = proxy
+                val initialState = addMethod.invoke(windowManager, mainExecutor, proxy)
+                if (initialState is Int && initialState == 1) {
+                    runOnUiThread { handleScreenRecordingStateChanged(true) }
+                }
+            } catch (_: Throwable) {
+                screenRecordingConsumerApi35 = null
+            }
+        }
+    }
+
+    private fun unregisterCaptureCallbacks() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val cb = screenCaptureCallbackApi34 as? Activity.ScreenCaptureCallback
+            if (cb != null) {
+                try {
+                    unregisterScreenCaptureCallback(cb)
+                } catch (_: Throwable) {}
+                screenCaptureCallbackApi34 = null
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 35) {
+            val proxy = screenRecordingConsumerApi35
+            if (proxy != null) {
+                try {
+                    val consumerCls = Class.forName("java.util.function.Consumer")
+                    val removeMethod = windowManager.javaClass.getMethod(
+                        "removeScreenRecordingCallback",
+                        consumerCls
+                    )
+                    removeMethod.invoke(windowManager, proxy)
+                } catch (_: Throwable) {}
+                screenRecordingConsumerApi35 = null
+            }
+        }
+    }
+
+    private fun fadeOutSplashSmoothly() {
+        if (splashDismissed) return
+        splashDismissed = true
+        splashOverlay.animate()
+            .alpha(0f)
+            .setDuration(260L)
+            .withEndAction {
+                splashOverlay.visibility = View.GONE
+                splashOverlay.alpha = 1f
+            }
+            .start()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -178,7 +505,7 @@ class MainActivity : AppCompatActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureWebView() {
-        webView.setBackgroundColor(Color.parseColor("#07070C"))
+        webView.setBackgroundColor(Color.parseColor("#040409"))
         webView.isLongClickable = false
         webView.setOnLongClickListener { true }
         webView.isHapticFeedbackEnabled = false
@@ -203,7 +530,6 @@ class MainActivity : AppCompatActivity() {
 
         webView.addJavascriptInterface(AsiaFlixJsBridge(), "AsiaFlixNative")
 
-        // Block raw video/audio stream downloads completely
         webView.setDownloadListener { url, _, _, _, _ ->
             val lower = url.lowercase()
             if (blockedMediaFileRegex.containsMatchIn(lower) || lower.contains("/api/okru-proxy") || lower.contains("/api/pd-stream")) {
@@ -233,6 +559,8 @@ class MainActivity : AppCompatActivity() {
                 webView.visibility = View.GONE
                 requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 setImmersiveMode(true)
+                isVideoPlaying = true
+                applySecurityPolicy()
             }
 
             override fun onHideCustomView() {
@@ -242,8 +570,9 @@ class MainActivity : AppCompatActivity() {
 
         webView.webViewClient = object : WebViewClient() {
             private fun injectNativeFlags(view: WebView?) {
+                val quotaJson = buildQuotaJson()
                 view?.evaluateJavascript(
-                    "window.__ASIAFLIX_NATIVE_APK__ = true; window.__ASIAFLIX_APK_VERSION__ = '${BuildConfig.APK_BASE_VERSION}'; document.documentElement.classList.add('installed-app-mode');",
+                    "window.__ASIAFLIX_NATIVE_APK__ = true; window.__ASIAFLIX_APK_VERSION__ = '${BuildConfig.APK_BASE_VERSION}'; window.__ASIAFLIX_DEVICE_ID__ = '$cachedHardwareDeviceId'; window.__ASIAFLIX_CAPTURE_QUOTA__ = $quotaJson; document.documentElement.classList.add('installed-app-mode');",
                     null
                 )
             }
@@ -256,9 +585,10 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 initialLoadDone = true
-                splashOverlay.visibility = View.GONE
                 offlineOverlay.visibility = View.GONE
                 injectNativeFlags(view)
+                // Smooth fade out instead of abrupt snap so logo never jumps weirdly
+                fadeOutSplashSmoothly()
             }
 
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
@@ -317,11 +647,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * Force-opens TeraBox & FileNext links STRICTLY inside their official installed apps.
-     * If the official app is not installed, sends the user straight to Google Play Store
-     * so links NEVER open in third-party downloader websites.
-     */
     private fun openInStrictOfficialApp(url: String, pkg: String, label: String): Boolean {
         if (!isPackageInstalled(pkg)) {
             openPlayStoreForPackage(pkg, label)
@@ -336,7 +661,6 @@ class MainActivity : AppCompatActivity() {
                 startActivity(targeted)
                 true
             } else {
-                // Fallback: open normally if app handles custom scheme/deep link differently
                 openExternalUrl(url)
                 true
             }
@@ -374,9 +698,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun openChromeCustomTab(url: String) {
         try {
-            val darkParams = androidx.browser.customtabs.CustomTabColorSchemeParams.Builder()
-                .setToolbarColor(Color.parseColor("#07070C"))
-                .setNavigationBarColor(Color.parseColor("#07070C"))
+            val darkParams = CustomTabColorSchemeParams.Builder()
+                .setToolbarColor(Color.parseColor("#040409"))
+                .setNavigationBarColor(Color.parseColor("#040409"))
                 .build()
             val customTabs = CustomTabsIntent.Builder()
                 .setDefaultColorSchemeParams(darkParams)
@@ -400,6 +724,8 @@ class MainActivity : AppCompatActivity() {
         webView.visibility = View.VISIBLE
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         setImmersiveMode(false)
+        isVideoPlaying = false
+        applySecurityPolicy()
     }
 
     private fun setImmersiveMode(enable: Boolean) {
@@ -441,14 +767,12 @@ class MainActivity : AppCompatActivity() {
                 "window.dispatchEvent(new CustomEvent('asiaflix:native-resume'));",
                 null
             )
+            notifyWebQuotaChanged()
         }
     }
 
-    override fun onPause() {
-        super.onPause()
-    }
-
     override fun onDestroy() {
+        quotaHandler.removeCallbacks(recordingTickRunnable)
         webView.destroy()
         super.onDestroy()
     }
@@ -459,6 +783,77 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun getApkVersion(): String = BuildConfig.APK_BASE_VERSION
+
+        @JavascriptInterface
+        fun getHardwareDeviceId(): String = cachedHardwareDeviceId
+
+        @JavascriptInterface
+        fun getCaptureQuotaJson(): String = buildQuotaJson()
+
+        @JavascriptInterface
+        fun syncCaptureQuotaFromCloud(cloudShotsUsed: Int, cloudRecordingSecUsed: Int) {
+            val mergedShots = maxOf(getScreenshotsUsed(), cloudShotsUsed.coerceIn(0, MAX_SCREENSHOTS))
+            val mergedRec = maxOf(getRecordingSecondsUsed(), cloudRecordingSecUsed.coerceIn(0, MAX_RECORDING_SECONDS))
+            quotaPrefs.edit()
+                .putInt(KEY_SCREENSHOTS, mergedShots)
+                .putInt(KEY_RECORDING_SEC, mergedRec)
+                .apply()
+            runOnUiThread {
+                if (mergedShots >= MAX_SCREENSHOTS || mergedRec >= MAX_RECORDING_SECONDS) {
+                    isBugReportWindowActive = false
+                }
+                applySecurityPolicy()
+                notifyWebQuotaChanged()
+            }
+        }
+
+        @JavascriptInterface
+        fun setVideoPlaying(playing: Boolean) {
+            runOnUiThread {
+                isVideoPlaying = playing
+                applySecurityPolicy()
+            }
+        }
+
+        @JavascriptInterface
+        fun startBugReportMode(): Boolean {
+            val left = MAX_RECORDING_SECONDS - getRecordingSecondsUsed()
+            if (left <= 0) {
+                runOnUiThread {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "10-min recording quota poori ho chuki hai",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                return false
+            }
+            runOnUiThread {
+                isBugReportWindowActive = true
+                applySecurityPolicy()
+                startRecordingTickIfNeeded()
+                val mins = (left + 59) / 60
+                Toast.makeText(
+                    this@MainActivity,
+                    "Bug Report recording ON (~$mins min left) — record karke band karein",
+                    Toast.LENGTH_LONG
+                ).show()
+                notifyWebQuotaChanged()
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun stopBugReportMode() {
+            runOnUiThread {
+                isBugReportWindowActive = false
+                if (!isScreenRecordingNow) {
+                    quotaHandler.removeCallbacks(recordingTickRunnable)
+                }
+                applySecurityPolicy()
+                notifyWebQuotaChanged()
+            }
+        }
 
         @JavascriptInterface
         fun isTeraBoxInstalled(): Boolean = isPackageInstalled(PKG_TERABOX)
