@@ -1,0 +1,6 @@
+<resources>
+    <color name="bg_dark">#07070C</color>
+    <color name="brand_red">#E50914</color>
+    <color name="text_white">#FFFFFF</color>
+    <color name="text_muted">#A1A1AA</color>
+</resources>
