@@ -1,7 +1,15 @@
 package com.asiaflix.prime
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.graphics.BitmapFactory
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.MediaPlayer
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -38,7 +46,14 @@ import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AppCompatActivity
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import java.lang.reflect.Proxy
@@ -65,6 +80,7 @@ class MainActivity : AppCompatActivity() {
     private var isScreenRecordingNow = false
     private var isBugReportWindowActive = false
     private val quotaHandler = Handler(Looper.getMainLooper())
+    private val notifExecutor = Executors.newSingleThreadExecutor()
     private var screenCaptureCallbackApi34: Any? = null
     private var screenRecordingConsumerApi35: Any? = null
 
@@ -127,6 +143,11 @@ class MainActivity : AppCompatActivity() {
         const val KEY_RECORDING_SEC = "recording_seconds_used"
         const val MAX_SCREENSHOTS = 10
         const val MAX_RECORDING_SECONDS = 600 // 10 minutes
+
+        const val NOTIF_CHANNEL_ID = "asiaflix_releases_v2"
+        const val REQ_POST_NOTIFICATIONS = 2001
+        const val KEY_NOTIF_PERM_ASKED = "notif_perm_asked"
+        const val EXTRA_NOTIF_TARGET_URL = "extra_notif_target_url"
     }
 
     private val teraBoxHosts = listOf(
@@ -156,6 +177,7 @@ class MainActivity : AppCompatActivity() {
         supportActionBar?.hide()
         quotaPrefs = getSharedPreferences(PREFS_QUOTA, Context.MODE_PRIVATE)
         profilePrefs = getSharedPreferences(PREFS_PROFILE, Context.MODE_PRIVATE)
+        createNotificationChannel()
         cachedHardwareDeviceId = computeHardwareDeviceId()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
@@ -214,6 +236,7 @@ class MainActivity : AppCompatActivity() {
         })
 
         handleIntent(intent)
+        maybeAskNotificationPermissionOnce()
     }
 
     override fun onStart() {
@@ -508,8 +531,11 @@ class MainActivity : AppCompatActivity() {
             WebSettings.LOAD_CACHE_ELSE_NETWORK
         }
 
-        val targetUrl = launchIntent?.data?.toString()
+        val notifTarget = launchIntent?.getStringExtra(EXTRA_NOTIF_TARGET_URL)
             ?.takeIf { it.startsWith("https://asiaflixprime.pages.dev") }
+        val targetUrl = notifTarget
+            ?: launchIntent?.data?.toString()
+                ?.takeIf { it.startsWith("https://asiaflixprime.pages.dev") }
             ?: BuildConfig.SITE_URL
 
         val headers = mapOf(
@@ -522,6 +548,7 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureWebView() {
         webView.setBackgroundColor(Color.parseColor("#040409"))
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         webView.isLongClickable = false
         webView.setOnLongClickListener { true }
         webView.isHapticFeedbackEnabled = false
@@ -809,8 +836,239 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun getCustomChimeUri(): Uri {
+        return Uri.parse("android.resource://${packageName}/${R.raw.asiaflix_chime}")
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                // Delete legacy silent/default channel if present so v2 custom chime channel is clean
+                try { nm.deleteNotificationChannel("asiaflix_releases") } catch (_: Throwable) {}
+                val audioAttrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                val channel = NotificationChannel(
+                    NOTIF_CHANNEL_ID,
+                    "AsiaFlix Prime Updates",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "New episodes, K-Dramas, C-Dramas, Anime & official alerts"
+                    enableLights(true)
+                    lightColor = Color.parseColor("#E50914")
+                    enableVibration(true)
+                    vibrationPattern = longArrayOf(0L, 140L, 90L, 160L)
+                    setSound(getCustomChimeUri(), audioAttrs)
+                }
+                nm.createNotificationChannel(channel)
+            } catch (_: Throwable) {}
+        }
+    }
+
+    /**
+     * Plays the custom AsiaFlix cinematic chime strictly on Android's NOTIFICATION volume stream
+     * (never Media volume!), automatically respecting Silent/Vibrate mode and Notification volume slider.
+     */
+    private var lastNativeChimeAt: Long = 0L
+    private fun playNativeChimeOnNotificationStream() {
+        val now = System.currentTimeMillis()
+        if (now - lastNativeChimeAt < 500L) return
+        lastNativeChimeAt = now
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (am.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
+            if (am.getStreamVolume(AudioManager.STREAM_NOTIFICATION) <= 0) return
+
+            val mp = MediaPlayer()
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            mp.setAudioAttributes(attrs)
+            mp.setDataSource(this, getCustomChimeUri())
+            mp.setOnPreparedListener { player ->
+                try { player.start() } catch (_: Throwable) {
+                    try { player.release() } catch (_: Throwable) {}
+                }
+            }
+            mp.setOnCompletionListener { player ->
+                try { player.release() } catch (_: Throwable) {}
+            }
+            mp.setOnErrorListener { player, _, _ ->
+                try { player.release() } catch (_: Throwable) {}
+                true
+            }
+            mp.prepareAsync()
+        } catch (_: Throwable) {}
+    }
+
+    private fun hasNotificationPermissionInternal(): Boolean {
+        val enabled = try {
+            NotificationManagerCompat.from(this).areNotificationsEnabled()
+        } catch (_: Throwable) {
+            false
+        }
+        if (!enabled) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+        return true
+    }
+
+    private fun maybeAskNotificationPermissionOnce() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val alreadyAsked = profilePrefs.getBoolean(KEY_NOTIF_PERM_ASKED, false)
+            if (!alreadyAsked && !hasNotificationPermissionInternal()) {
+                profilePrefs.edit().putBoolean(KEY_NOTIF_PERM_ASKED, true).apply()
+                quotaHandler.postDelayed({
+                    if (!isFinishing && !isDestroyed) {
+                        requestNotificationPermissionInternal()
+                    }
+                }, 2500L)
+            }
+        }
+    }
+
+    private fun requestNotificationPermissionInternal() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                try {
+                    ActivityCompat.requestPermissions(
+                        this,
+                        arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                        REQ_POST_NOTIFICATIONS
+                    )
+                } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    private fun fetchPosterBitmapSafely(rawUrl: String?): Bitmap? {
+        val clean = rawUrl?.trim().orEmpty()
+        if (!clean.startsWith("https://") || clean.length > 1200) return null
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(clean).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 3500
+                readTimeout = 3500
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "AsiaFlixPrimeAPK")
+            }
+            if (conn.responseCode !in 200..299) return null
+            val bytes = conn.inputStream.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > 2 * 1024 * 1024) return null
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
+            }
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            var sample = 1
+            while (opts.outWidth / sample > 900 || opts.outHeight / sample > 900) {
+                sample *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            try { conn?.disconnect() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun showNativeAppNotification(
+        rawTitle: String,
+        rawBody: String,
+        rawImageUrl: String?,
+        rawTagId: String?,
+        rawTargetUrl: String?
+    ): Boolean {
+        if (!hasNotificationPermissionInternal()) return false
+        createNotificationChannel()
+
+        val title = rawTitle.trim().ifEmpty { "AsiaFlix Prime" }.take(120)
+        val body = rawBody.trim().ifEmpty { "New 1080p episode ready to stream!" }.take(300)
+        val targetUrl = rawTargetUrl?.trim()
+            ?.takeIf { it.startsWith("https://asiaflixprime.pages.dev") }
+            ?: BuildConfig.SITE_URL
+        val notifId = ((rawTagId?.trim()?.takeIf { it.isNotEmpty() }?.hashCode()
+            ?: System.currentTimeMillis().toInt()) and 0x7fffffff).coerceAtLeast(1)
+
+        notifExecutor.execute {
+            try {
+                val tapIntent = Intent(this@MainActivity, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    putExtra(EXTRA_NOTIF_TARGET_URL, targetUrl)
+                }
+                val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+                val pendingIntent = PendingIntent.getActivity(
+                    this@MainActivity,
+                    notifId,
+                    tapIntent,
+                    piFlags
+                )
+
+                val appLargeIcon = try {
+                    BitmapFactory.decodeResource(resources, R.mipmap.ic_launcher)
+                } catch (_: Throwable) {
+                    null
+                }
+                val posterBitmap = fetchPosterBitmapSafely(rawImageUrl)
+
+                val builder = NotificationCompat.Builder(this@MainActivity, NOTIF_CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_stat_asiaflix)
+                    .setColor(Color.parseColor("#E50914"))
+                    .setContentTitle(title)
+                    .setContentText(body)
+                    .setAutoCancel(true)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
+                    .setSound(getCustomChimeUri(), AudioManager.STREAM_NOTIFICATION)
+                    .setVibrate(longArrayOf(0L, 140L, 90L, 160L))
+                    .setLights(Color.parseColor("#E50914"), 500, 1500)
+                    .setContentIntent(pendingIntent)
+
+                if (appLargeIcon != null) {
+                    builder.setLargeIcon(appLargeIcon)
+                }
+                if (posterBitmap != null) {
+                    builder.setStyle(
+                        NotificationCompat.BigPictureStyle()
+                            .bigPicture(posterBitmap)
+                            .bigLargeIcon(appLargeIcon)
+                            .setSummaryText(body)
+                    )
+                } else {
+                    builder.setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                }
+
+                NotificationManagerCompat.from(this@MainActivity).notify(notifId, builder.build())
+            } catch (_: SecurityException) {
+            } catch (_: Throwable) {}
+        }
+        return true
+    }
+
     override fun onDestroy() {
         quotaHandler.removeCallbacks(recordingTickRunnable)
+        try { notifExecutor.shutdownNow() } catch (_: Throwable) {}
         webView.destroy()
         super.onDestroy()
     }
@@ -970,6 +1228,30 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun openExternalApp(url: String) {
             runOnUiThread { routeExternalHostSafely(url) }
+        }
+
+        @JavascriptInterface
+        fun hasNotificationPermission(): Boolean = hasNotificationPermissionInternal()
+
+        @JavascriptInterface
+        fun requestNotificationPermission() {
+            runOnUiThread { requestNotificationPermissionInternal() }
+        }
+
+        @JavascriptInterface
+        fun showNativeNotification(
+            title: String,
+            body: String,
+            imageUrl: String?,
+            tagId: String?,
+            targetUrl: String?
+        ): Boolean {
+            return showNativeAppNotification(title, body, imageUrl, tagId, targetUrl)
+        }
+
+        @JavascriptInterface
+        fun playNativeNotificationChime() {
+            runOnUiThread { playNativeChimeOnNotificationStream() }
         }
     }
 }
