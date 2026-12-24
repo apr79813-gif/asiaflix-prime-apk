@@ -17,6 +17,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.Base64
 import java.security.MessageDigest
 import android.view.View
 import android.view.WindowManager
@@ -50,6 +51,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var splashOverlay: FrameLayout
     private lateinit var offlineOverlay: LinearLayout
     private lateinit var quotaPrefs: SharedPreferences
+    private lateinit var profilePrefs: SharedPreferences
 
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
@@ -118,6 +120,9 @@ class MainActivity : AppCompatActivity() {
         const val PKG_FILENEXT = "in.filenext.app"
 
         const val PREFS_QUOTA = "asiaflix_capture_quota"
+        const val PREFS_PROFILE = "asiaflix_persistent_profile"
+        const val KEY_PROFILE_JSON = "vip_profile_json"
+        const val KEY_AUTH_JSON = "supabase_auth_backup"
         const val KEY_SCREENSHOTS = "screenshots_used"
         const val KEY_RECORDING_SEC = "recording_seconds_used"
         const val MAX_SCREENSHOTS = 10
@@ -150,6 +155,7 @@ class MainActivity : AppCompatActivity() {
 
         supportActionBar?.hide()
         quotaPrefs = getSharedPreferences(PREFS_QUOTA, Context.MODE_PRIVATE)
+        profilePrefs = getSharedPreferences(PREFS_PROFILE, Context.MODE_PRIVATE)
         cachedHardwareDeviceId = computeHardwareDeviceId()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
@@ -218,7 +224,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onPause() {
+        try {
+            CookieManager.getInstance().flush()
+        } catch (_: Throwable) {}
+        super.onPause()
+    }
+
     override fun onStop() {
+        try {
+            CookieManager.getInstance().flush()
+        } catch (_: Throwable) {}
         unregisterCaptureCallbacks()
         quotaHandler.removeCallbacks(recordingTickRunnable)
         super.onStop()
@@ -571,8 +587,17 @@ class MainActivity : AppCompatActivity() {
         webView.webViewClient = object : WebViewClient() {
             private fun injectNativeFlags(view: WebView?) {
                 val quotaJson = buildQuotaJson()
+                val savedProfileB64 = try {
+                    val raw = profilePrefs.getString(KEY_PROFILE_JSON, null)
+                    if (!raw.isNullOrBlank()) Base64.encodeToString(raw.toByteArray(Charsets.UTF_8), Base64.NO_WRAP) else ""
+                } catch (_: Throwable) { "" }
+                val restoreJs = if (savedProfileB64.isNotEmpty()) {
+                    "try{if(!localStorage.getItem('asiaflix_vip_profile')){var d=decodeURIComponent(escape(atob('$savedProfileB64')));localStorage.setItem('asiaflix_vip_profile',d);window.__ASIAFLIX_NATIVE_PROFILE__=d;}}catch(e){}"
+                } else {
+                    ""
+                }
                 view?.evaluateJavascript(
-                    "window.__ASIAFLIX_NATIVE_APK__ = true; window.__ASIAFLIX_APK_VERSION__ = '${BuildConfig.APK_BASE_VERSION}'; window.__ASIAFLIX_DEVICE_ID__ = '$cachedHardwareDeviceId'; window.__ASIAFLIX_CAPTURE_QUOTA__ = $quotaJson; document.documentElement.classList.add('installed-app-mode');",
+                    "window.__ASIAFLIX_NATIVE_APK__ = true; window.__ASIAFLIX_APK_VERSION__ = '${BuildConfig.APK_BASE_VERSION}'; window.__ASIAFLIX_DEVICE_ID__ = '$cachedHardwareDeviceId'; window.__ASIAFLIX_CAPTURE_QUOTA__ = $quotaJson; document.documentElement.classList.add('installed-app-mode'); $restoreJs",
                     null
                 )
             }
@@ -587,6 +612,7 @@ class MainActivity : AppCompatActivity() {
                 initialLoadDone = true
                 offlineOverlay.visibility = View.GONE
                 injectNativeFlags(view)
+                try { CookieManager.getInstance().flush() } catch (_: Throwable) {}
                 // Smooth fade out instead of abrupt snap so logo never jumps weirdly
                 fadeOutSplashSmoothly()
             }
@@ -595,6 +621,8 @@ class MainActivity : AppCompatActivity() {
                 val uri = request?.url ?: return false
                 val urlStr = uri.toString()
                 val host = uri.host?.lowercase().orEmpty()
+                val isMainFrame = request.isForMainFrame
+                val hasUserGesture = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) request.hasGesture() else true
 
                 if (host == "accounts.google.com" || urlStr.contains("/auth/v1/authorize")) {
                     openChromeCustomTab(urlStr)
@@ -603,9 +631,13 @@ class MainActivity : AppCompatActivity() {
                 if (host == "asiaflixprime.pages.dev" || host.endsWith(".asiaflixprime.pages.dev")) {
                     return false
                 }
-                if (urlStr.startsWith("http://") || urlStr.startsWith("https://")) {
-                    routeExternalHostSafely(urlStr)
+                // Block all non-main-frame or automatic background ad/popunder redirects (e.g. fake VPN sites)
+                if (!isMainFrame || !hasUserGesture) {
                     return true
+                }
+                // Only allow explicitly whitelisted external hosts on genuine user tap
+                if (urlStr.startsWith("https://") && isWhitelistedExternalHost(host)) {
+                    routeExternalHostSafely(urlStr)
                 }
                 return true
             }
@@ -670,6 +702,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun isWhitelistedExternalHost(host: String): Boolean {
+        val clean = host.trim().lowercase()
+        if (clean.isEmpty()) return false
+        return allowedExternalHosts.any { clean == it || clean.endsWith(".$it") }
+    }
+
     private fun routeExternalHostSafely(url: String) {
         val host = try { Uri.parse(url).host?.lowercase().orEmpty() } catch (_: Exception) { "" }
         if (teraBoxHosts.any { host == it || host.endsWith(".$it") }) {
@@ -691,7 +729,7 @@ class MainActivity : AppCompatActivity() {
             openExternalUrl(url)
             return
         }
-        if (allowedExternalHosts.any { host == it || host.endsWith(".$it") } || url.startsWith("https://")) {
+        if (isWhitelistedExternalHost(host)) {
             openExternalUrl(url)
         }
     }
@@ -786,6 +824,30 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun getHardwareDeviceId(): String = cachedHardwareDeviceId
+
+        @JavascriptInterface
+        fun savePersistentProfile(profileJson: String) {
+            if (profileJson.isNotBlank() && profileJson.length < 65536) {
+                profilePrefs.edit().putString(KEY_PROFILE_JSON, profileJson).commit()
+                try { CookieManager.getInstance().flush() } catch (_: Throwable) {}
+            }
+        }
+
+        @JavascriptInterface
+        fun getPersistentProfile(): String {
+            return profilePrefs.getString(KEY_PROFILE_JSON, "") ?: ""
+        }
+
+        @JavascriptInterface
+        fun clearPersistentProfile() {
+            profilePrefs.edit().remove(KEY_PROFILE_JSON).remove(KEY_AUTH_JSON).commit()
+            try { CookieManager.getInstance().flush() } catch (_: Throwable) {}
+        }
+
+        @JavascriptInterface
+        fun flushSessionStorage() {
+            try { CookieManager.getInstance().flush() } catch (_: Throwable) {}
+        }
 
         @JavascriptInterface
         fun getCaptureQuotaJson(): String = buildQuotaJson()
