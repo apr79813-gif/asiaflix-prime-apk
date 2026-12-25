@@ -1,9 +1,9 @@
-# AsiaFlix Prime — Native Android APK v10 (v2.7.1224.1730)
+# AsiaFlix Prime — Native Android APK v12 (v2.7.1225.1200)
 
-## New in v10 (Custom Cinematic Notification Chime + Notification Volume Control + Smooth Video)
-1. **Custom Cinematic OTT Notification Chime (`res/raw/asiaflix_chime.wav`):** Built-in studio harmonic bell chime assigned to fresh channel `asiaflix_releases_v2`.
-2. **True Notification Volume Control (NOT Media Volume):** Configured with `AudioAttributes.USAGE_NOTIFICATION` & `STREAM_NOTIFICATION` so phone Notification volume slider & Silent/Vibrate mode control notification sound (never mixed with video media volume). Added `AsiaFlixNative.playNativeNotificationChime()` bridge for in-app alerts too.
-3. **Original Colorful App Logo:** Notification tray displays the original colorful AsiaFlix Prime `ic_launcher` logo + episode poster (`BigPictureStyle`), paired with Android's required monochrome Play emblem in the top status bar with `#E50914` accent.
-4. **Hardware-Accelerated Smooth Video:** Explicit `View.LAYER_TYPE_HARDWARE` on WebView for butter-smooth playback.
-5. **All v9/v8/v7 Upgrades Included:** Anti-Popunder Shield, Permanent Login Persistence, Hardware Device ID (`ANDROID_ID`), 10-screenshot + 10-min recording quota, seamless 144dp `#040409` splash, TeraBox/FileNext app-only launcher.
-6. **Version:** `versionCode = 2705`, `versionName = "2.7.1224.1730"`.
+## New in v12 (Seamless In-Place Update Over v10/v11 — Play Protect Clean!)
+1. **Native Picture-in-Picture (PiP) Support:** Watch dramas/anime in floating 16:9 mini-window while multitasking (`supportsPictureInPicture="true"` + `enterPictureInPicture()` bridge).
+2. **Native Gaming & Player Haptic Feedback:** Subtle tactile buzz via `AsiaFlixNative.triggerHaptic(ms)` for the new Arcade Gaming Arena and player controls.
+3. **Native Android Share Sheet & Notification Settings Shortcut:** `shareNative(title, text, url)` and `openNotificationSettings()`.
+4. **All v11 + v10 Upgrades Included:** Zero tiny-desktop flash (`loadWithOverviewMode = false`, `textZoom = 100`), zero restart on ad/external app return (`onSaveInstanceState` / `restoreState` + `onNewIntent` guard), custom cinematic chime (`asiaflix_chime.wav`) on Notification volume stream, original colorful app logo notifications, anti-popunder host whitelist, permanent login persistence, hardware Device ID quota, hardware-accelerated video.
+5. **Minimal Clean Permissions:** Zero risky permissions — stays Play Protect clean.
+6. **Version:** `versionCode = 2707`, `versionName = "2.7.1225.1200"`.

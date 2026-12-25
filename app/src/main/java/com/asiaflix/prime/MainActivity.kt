@@ -6,6 +6,9 @@ import android.app.Activity
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.util.Rational
+import android.view.HapticFeedbackConstants
 import android.graphics.BitmapFactory
 import android.media.AudioAttributes
 import android.media.AudioManager
@@ -235,8 +238,25 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        handleIntent(intent)
+        if (savedInstanceState != null) {
+            val restored = webView.restoreState(savedInstanceState)
+            if (restored != null) {
+                initialLoadDone = true
+                fadeOutSplashSmoothly()
+            } else {
+                handleIntent(intent, isNewIntent = false)
+            }
+        } else {
+            handleIntent(intent, isNewIntent = false)
+        }
         maybeAskNotificationPermissionOnce()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        try {
+            webView.saveState(outState)
+        } catch (_: Throwable) {}
     }
 
     override fun onStart() {
@@ -502,10 +522,10 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIntent(intent)
+        handleIntent(intent, isNewIntent = true)
     }
 
-    private fun handleIntent(launchIntent: Intent?) {
+    private fun handleIntent(launchIntent: Intent?, isNewIntent: Boolean = false) {
         val dataUri = launchIntent?.data
         if (dataUri != null && dataUri.scheme == "asiaflixprime" && dataUri.host == "auth-callback") {
             val fragment = dataUri.fragment ?: ""
@@ -519,6 +539,16 @@ class MainActivity : AppCompatActivity() {
             webView.settings.cacheMode = WebSettings.LOAD_DEFAULT
             webView.loadUrl(target)
             return
+        }
+        // Keep current page, drama, episode & scroll intact when returning to an already-loaded app without a new deep link
+        if (isNewIntent && initialLoadDone) {
+            val notifTarget = launchIntent?.getStringExtra(EXTRA_NOTIF_TARGET_URL)
+                ?.takeIf { it.startsWith("https://asiaflixprime.pages.dev") }
+            val deepLink = dataUri?.toString()
+                ?.takeIf { it.startsWith("https://asiaflixprime.pages.dev") }
+            if (notifTarget == null && deepLink == null) {
+                return
+            }
         }
         loadHomeOrDeepLink(launchIntent)
     }
@@ -565,7 +595,9 @@ class MainActivity : AppCompatActivity() {
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         settings.cacheMode = WebSettings.LOAD_DEFAULT
         settings.useWideViewPort = true
-        settings.loadWithOverviewMode = true
+        settings.loadWithOverviewMode = false
+        settings.textZoom = 100
+        webView.setInitialScale(0)
         settings.userAgentString = "${settings.userAgentString} AsiaFlixNativeAPK/${BuildConfig.APK_BASE_VERSION}"
 
         CookieManager.getInstance().setAcceptCookie(true)
@@ -1066,6 +1098,81 @@ class MainActivity : AppCompatActivity() {
         return true
     }
 
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: android.content.res.Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        try {
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('asiaflix:pip-change',{detail:{active:$isInPictureInPictureMode}}));",
+                null
+            )
+        } catch (_: Throwable) {}
+    }
+
+    private fun enterNativePipIfSupported(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            return try {
+                val params = PictureInPictureParams.Builder()
+                    .setAspectRatio(Rational(16, 9))
+                    .build()
+                enterPictureInPictureMode(params)
+            } catch (_: Throwable) {
+                false
+            }
+        }
+        return false
+    }
+
+    private fun triggerLightHaptic(durationMs: Long = 22L) {
+        try {
+            val prev = webView.isHapticFeedbackEnabled
+            webView.isHapticFeedbackEnabled = true
+            val code = if (durationMs >= 35L) {
+                HapticFeedbackConstants.LONG_PRESS
+            } else {
+                HapticFeedbackConstants.VIRTUAL_KEY
+            }
+            webView.performHapticFeedback(code, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING)
+            webView.isHapticFeedbackEnabled = prev
+        } catch (_: Throwable) {}
+    }
+
+    private fun openSystemNotificationSettings() {
+        try {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                }
+            } else {
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+            }
+            startActivity(intent)
+        } catch (_: Throwable) {}
+    }
+
+    private fun shareTextNatively(title: String, text: String, url: String?) {
+        try {
+            val body = buildString {
+                if (text.isNotBlank()) append(text.trim())
+                val cleanUrl = url?.trim().orEmpty()
+                if (cleanUrl.startsWith("https://")) {
+                    if (isNotEmpty()) append("\n\n")
+                    append(cleanUrl)
+                }
+            }.ifBlank { "Watch on AsiaFlix Prime: ${BuildConfig.SITE_URL}" }
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, title.trim().ifBlank { "AsiaFlix Prime" })
+                putExtra(Intent.EXTRA_TEXT, body)
+            }
+            startActivity(Intent.createChooser(sendIntent, "Share via"))
+        } catch (_: Throwable) {}
+    }
+
     override fun onDestroy() {
         quotaHandler.removeCallbacks(recordingTickRunnable)
         try { notifExecutor.shutdownNow() } catch (_: Throwable) {}
@@ -1252,6 +1359,28 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun playNativeNotificationChime() {
             runOnUiThread { playNativeChimeOnNotificationStream() }
+        }
+
+        @JavascriptInterface
+        fun openNotificationSettings() {
+            runOnUiThread { openSystemNotificationSettings() }
+        }
+
+        @JavascriptInterface
+        fun enterPictureInPicture(): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+            runOnUiThread { enterNativePipIfSupported() }
+            return true
+        }
+
+        @JavascriptInterface
+        fun triggerHaptic(durationMs: Int) {
+            runOnUiThread { triggerLightHaptic(durationMs.toLong()) }
+        }
+
+        @JavascriptInterface
+        fun shareNative(title: String, text: String, url: String?) {
+            runOnUiThread { shareTextNatively(title, text, url) }
         }
     }
 }
