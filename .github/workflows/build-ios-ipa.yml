@@ -1,0 +1,35 @@
+name: Build Protected iOS App (Unsigned IPA)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project & Build Unsigned IPA
+        working-directory: ios
+        run: |
+          xcodegen generate
+          xcodebuild -project AsiaFlixPrime.xcodeproj \
+            -scheme AsiaFlixPrime \
+            -configuration Release \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CONFIGURATION_BUILD_DIR="$PWD/build" \
+            build
+          mkdir -p Payload
+          cp -R build/AsiaFlixPrime.app Payload/
+          zip -r AsiaFlixPrime-iOS-Unsigned.ipa Payload
+
+      - name: Upload iOS IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AsiaFlixPrime-iOS-IPA
+          path: ios/AsiaFlixPrime-iOS-Unsigned.ipa
