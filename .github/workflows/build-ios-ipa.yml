@@ -3,6 +3,9 @@ name: Build Protected iOS App (Unsigned IPA)
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-ios:
     runs-on: macos-latest
@@ -28,8 +31,10 @@ jobs:
           cp -R build/AsiaFlixPrime.app Payload/
           zip -r AsiaFlixPrime-iOS-Unsigned.ipa Payload
 
-      - name: Upload iOS IPA Artifact
-        uses: actions/upload-artifact@v4
+      - name: Publish iOS IPA to GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: AsiaFlixPrime-iOS-IPA
-          path: ios/AsiaFlixPrime-iOS-Unsigned.ipa
+          tag_name: ios-v2.8.0
+          name: AsiaFlix Prime Protected iOS v2.8.0
+          make_latest: false
+          files: ios/AsiaFlixPrime-iOS-Unsigned.ipa
