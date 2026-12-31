@@ -1,0 +1,80 @@
+name: Build Protected Android APK (Android 7-16)
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish directly to GitHub Latest Release (auto-updates /download-apk)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Accept Android SDK Licenses
+        run: |
+          if [ -n "$ANDROID_HOME" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          fi
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Prepare Release Keystore
+        id: keystore
+        run: |
+          if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "$GITHUB_WORKSPACE/release.jks"
+            echo "KEYSTORE_FILE=$GITHUB_WORKSPACE/release.jks" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=${{ secrets.ANDROID_KEY_ALIAS }}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${{ secrets.ANDROID_KEY_PASSWORD }}" >> "$GITHUB_ENV"
+          else
+            keytool -genkeypair -v -keystore "$GITHUB_WORKSPACE/release.jks" \
+              -alias asiaflix -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass asiaflix123 -keypass asiaflix123 \
+              -dname "CN=AsiaFlix Prime, OU=App, O=AsiaFlix, L=India, C=IN"
+            echo "KEYSTORE_FILE=$GITHUB_WORKSPACE/release.jks" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=asiaflix123" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=asiaflix" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=asiaflix123" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build Signed Release APK
+        working-directory: android
+        run: gradle assembleRelease --no-daemon
+
+      - name: Rename Final APK
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk AsiaFlixPrime.apk
+          ls -lh AsiaFlixPrime.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AsiaFlixPrime-Android-APK
+          path: AsiaFlixPrime.apk
+
+      - name: Publish to Latest GitHub Release
+        if: ${{ inputs.publish_release == true }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.8.0-android
+          name: AsiaFlix Prime Protected App v2.8.0
+          make_latest: true
+          files: AsiaFlixPrime.apk
