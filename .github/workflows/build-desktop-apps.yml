@@ -21,11 +21,15 @@ jobs:
         run: |
           npm install
           npm run build:win
-      - name: Upload Windows EXE Artifacts
-        uses: actions/upload-artifact@v4
+      - name: Publish Windows EXE to GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: AsiaFlixPrime-Windows-Apps
-          path: desktop/dist/*.exe
+          tag_name: desktop-v2.8.0
+          name: AsiaFlix Prime Protected Desktop v2.8.0
+          make_latest: false
+          files: |
+            desktop/dist/AsiaFlixPrime-Windows-Setup.exe
+            desktop/dist/AsiaFlixPrime-Windows-Portable.exe
 
   build-macos:
     runs-on: macos-latest
@@ -41,8 +45,10 @@ jobs:
         run: |
           npm install
           npm run build:mac
-      - name: Upload macOS DMG Artifact
-        uses: actions/upload-artifact@v4
+      - name: Publish macOS DMG to GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: AsiaFlixPrime-macOS-App
-          path: desktop/dist/*.dmg
+          tag_name: desktop-v2.8.0
+          name: AsiaFlix Prime Protected Desktop v2.8.0
+          make_latest: false
+          files: desktop/dist/AsiaFlixPrime-macOS.dmg
