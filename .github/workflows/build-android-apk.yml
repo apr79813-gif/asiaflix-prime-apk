@@ -1,4 +1,4 @@
-name: Build Protected Android APK (Android 7-16)
+name: Build Protected Android APK (Android 6-16)
 
 on:
   workflow_dispatch:
@@ -35,25 +35,26 @@ jobs:
         with:
           gradle-version: "8.7"
 
-      - name: Prepare Release Keystore
-        id: keystore
+      - name: Prepare Release Keystore (Matches Old Safe Key)
+        env:
+          KS_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD || 'AsiaFlixPrime2026' }}
+          KS_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS || secrets.ANDROID_KEY_ALIAS || 'asiaflix' }}
+          KS_KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD || 'AsiaFlixPrime2026' }}
         run: |
-          if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
-            echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "$GITHUB_WORKSPACE/release.jks"
-            echo "KEYSTORE_FILE=$GITHUB_WORKSPACE/release.jks" >> "$GITHUB_ENV"
-            echo "KEYSTORE_PASSWORD=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" >> "$GITHUB_ENV"
-            echo "KEY_ALIAS=${{ secrets.ANDROID_KEY_ALIAS }}" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=${{ secrets.ANDROID_KEY_PASSWORD }}" >> "$GITHUB_ENV"
+          if [ -n "$KS_B64" ]; then
+            printf '%s' "$KS_B64" | tr -d '\r\n ' | base64 -d > "$GITHUB_WORKSPACE/release.jks"
+            echo "Using saved permanent Release Keystore!"
           else
             keytool -genkeypair -v -keystore "$GITHUB_WORKSPACE/release.jks" \
-              -alias asiaflix -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass asiaflix123 -keypass asiaflix123 \
-              -dname "CN=AsiaFlix Prime, OU=App, O=AsiaFlix, L=India, C=IN"
-            echo "KEYSTORE_FILE=$GITHUB_WORKSPACE/release.jks" >> "$GITHUB_ENV"
-            echo "KEYSTORE_PASSWORD=asiaflix123" >> "$GITHUB_ENV"
-            echo "KEY_ALIAS=asiaflix" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=asiaflix123" >> "$GITHUB_ENV"
+              -alias "$KS_ALIAS" -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$KS_PASS" -keypass "$KS_KEY_PASS" \
+              -dname "CN=AsiaFlix Prime, OU=App, O=AsiaFlix, L=Patna, ST=Bihar, C=IN"
           fi
+          echo "KEYSTORE_FILE=$GITHUB_WORKSPACE/release.jks" >> "$GITHUB_ENV"
+          echo "KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+          echo "KEY_ALIAS=$KS_ALIAS" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=$KS_KEY_PASS" >> "$GITHUB_ENV"
 
       - name: Build Signed Release APK
         working-directory: android
