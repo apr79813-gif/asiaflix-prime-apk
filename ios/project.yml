@@ -1,0 +1,23 @@
+name: AsiaFlixPrime
+options:
+  bundleIdPrefix: com.asiaflix
+  deploymentTarget:
+    iOS: "15.0"
+targets:
+  AsiaFlixPrime:
+    type: application
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: Sources
+    resources:
+      - path: Resources/Assets.xcassets
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.asiaflix.prime
+        MARKETING_VERSION: "2.8.0"
+        CURRENT_PROJECT_VERSION: "20"
+        INFOPLIST_FILE: Info.plist
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

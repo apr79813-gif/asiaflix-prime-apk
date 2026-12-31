@@ -1,0 +1,55 @@
+{
+  "name": "asiaflix-prime-desktop",
+  "version": "2.8.0",
+  "description": "AsiaFlix Prime Protected Desktop App (Windows & macOS)",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:win": "electron-builder --win nsis portable",
+    "build:mac": "electron-builder --mac dmg"
+  },
+  "devDependencies": {
+    "electron": "^31.7.7",
+    "electron-builder": "^24.13.3"
+  },
+  "build": {
+    "appId": "com.asiaflix.prime.desktop",
+    "productName": "AsiaFlix Prime",
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "AsiaFlixPrime-Windows-Setup.exe"
+    },
+    "portable": {
+      "artifactName": "AsiaFlixPrime-Windows-Portable.exe"
+    },
+    "mac": {
+      "icon": "build/icon.png",
+      "category": "public.app-category.entertainment",
+      "target": [
+        "dmg"
+      ],
+      "artifactName": "AsiaFlixPrime-macOS.dmg"
+    }
+  }
+}
