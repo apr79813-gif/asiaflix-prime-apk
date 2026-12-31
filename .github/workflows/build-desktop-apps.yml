@@ -1,0 +1,48 @@
+name: Build Protected Desktop Apps (Windows & macOS)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install & Build Windows Installer + Portable
+        working-directory: desktop
+        run: |
+          npm install
+          npm run build:win
+      - name: Upload Windows EXE Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: AsiaFlixPrime-Windows-Apps
+          path: desktop/dist/*.exe
+
+  build-macos:
+    runs-on: macos-latest
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install & Build macOS DMG
+        working-directory: desktop
+        run: |
+          npm install
+          npm run build:mac
+      - name: Upload macOS DMG Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AsiaFlixPrime-macOS-App
+          path: desktop/dist/*.dmg
