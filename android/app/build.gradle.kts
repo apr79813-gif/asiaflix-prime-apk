@@ -10,9 +10,9 @@ android {
     defaultConfig {
         applicationId = "com.asiaflix.prime"
         // Supports Android 7.0 (API 24) all the way to Android 16!
-        minSdk = 24
+        minSdk = 23
         targetSdk = 35
-        versionCode = 20
+        versionCode = 2800
         versionName = "2.8.0"
     }
 
